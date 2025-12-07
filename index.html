@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Questify | Productivity RPG</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #202225;
+            color: #dcddde;
+            overflow: hidden;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #2f3136; }
+        ::-webkit-scrollbar-thumb { background: #202225; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #40444b; }
+
+        /* Animation Keyframes */
+        @keyframes levelUpPop {
+            0% { transform: scale(0.5); opacity: 0; }
+            50% { transform: scale(1.1); opacity: 1; }
+            70% { transform: scale(0.95); }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        .animate-level-up {
+            animation: levelUpPop 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+        }
+
+        /* Hardware acceleration for draggable widget */
+        .hardware-accelerated {
+            will-change: transform;
+            transform: translate3d(0,0,0);
+        }
+    </style>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        discord: {
+                            darkest: '#202225',
+                            darker: '#2f3136',
+                            dark: '#36393f',
+                            light: '#40444b',
+                            blurple: '#5865F2',
+                            green: '#3BA55C',
+                            red: '#ED4245',
+                            yellow: '#FEE75C'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useReducer, useRef, useMemo } = React;
+
+        // --- UTILS ---
+        const generateId = () => typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `id_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
+        // --- ICONS WRAPPER ---
+        const Icon = React.memo(({ name, size = 20, className = "" }) => {
+            const containerRef = useRef(null);
+            
+            useEffect(() => {
+                if (window.lucide && containerRef.current) {
+                    window.lucide.createIcons({
+                        root: containerRef.current,
+                        nameAttrs: { 'data-lucide': name },
+                        attrs: { width: size, height: size, class: className }
+                    });
+                }
+            }, [name, size, className]);
+
+            return (
+                <span ref={containerRef} className="flex items-center justify-center shrink-0 pointer-events-none">
+                    <i data-lucide={name}></i>
+                </span>
+            );
+        });
+
+        // --- CONFIG ---
+        const PRIORITIES = {
+            LOW: { value: 1, label: 'Low', color: 'text-gray-400', border: 'border-gray-500', bg: 'bg-gray-500', xpMult: 1 },
+            MEDIUM: { value: 2, label: 'Medium', color: 'text-discord-yellow', border: 'border-discord-yellow', bg: 'bg-discord-yellow', xpMult: 1.5 },
+            HIGH: { value: 3, label: 'High', color: 'text-orange-400', border: 'border-orange-400', bg: 'bg-orange-400', xpMult: 2 },
+            CRITICAL: { value: 4, label: 'Critical', color: 'text-discord-red', border: 'border-discord-red', bg: 'bg-discord-red', xpMult: 3 }
+        };
+
+        const INITIAL_STATE = {
+            user: { xp: 0, level: 1, name: "Task Master" },
+            view: 'full',
+            activeFolderId: 'inbox',
+            tasks: [
+                { id: 't1', title: 'Welcome to Questify', folderId: 'inbox', completed: false, priority: 'HIGH', xpReward: 100, subtasks: [], createdAt: Date.now() },
+            ],
+            folders: [
+                { id: 'inbox', name: 'Inbox', icon: 'inbox', type: 'system' },
+                { id: 'quest_log', name: 'Quest Log', icon: 'scroll', type: 'system' },
+                { id: 'dailies', name: 'Daily Rituals', icon: 'repeat', type: 'system' }
+            ]
+        };
+
+        // --- REDUCER ---
+        function appReducer(state, action) {
+            switch (action.type) {
+                case 'LOAD_DATA': return { ...state, ...action.payload };
+                
+                case 'ADD_TASK': return { ...state, tasks: [action.payload, ...state.tasks] };
+                
+                case 'DELETE_TASK': return { ...state, tasks: state.tasks.filter(t => t.id !== action.payload) };
+                
+                case 'TOGGLE_TASK': {
+                    const task = state.tasks.find(t => t.id === action.payload);
+                    if (!task) return state;
+                    const isCompleting = !task.completed;
+                    
+                    // XP Logic
+                    const multiplier = PRIORITIES[task.priority]?.xpMult || 1;
+                    const baseChange = Math.floor(task.xpReward * multiplier);
+                    const xpChange = isCompleting ? baseChange : -baseChange;
+
+                    let newXp = state.user.xp + xpChange;
+                    let newLevel = state.user.level;
+                    
+                    if (newXp < 0) newXp = 0;
+                    
+                    while (newXp >= newLevel * 1000) {
+                        newXp -= newLevel * 1000;
+                        newLevel++;
+                    }
+
+                    return {
+                        ...state,
+                        tasks: state.tasks.map(t => t.id === action.payload ? { ...t, completed: isCompleting } : t),
+                        user: { ...state.user, xp: newXp, level: newLevel }
+                    };
+                }
+
+                case 'ADD_SUBTASK': {
+                    const { taskId, title } = action.payload;
+                    return {
+                        ...state,
+                        tasks: state.tasks.map(t => t.id === taskId ? { 
+                            ...t, 
+                            subtasks: [...t.subtasks, { id: generateId(), title, completed: false }] 
+                        } : t)
+                    };
+                }
+
+                case 'TOGGLE_SUBTASK': {
+                    const { taskId, subtaskId } = action.payload;
+                    return {
+                        ...state,
+                        tasks: state.tasks.map(t => {
+                            if (t.id === taskId) {
+                                return {
+                                    ...t,
+                                    subtasks: t.subtasks.map(st => st.id === subtaskId ? { ...st, completed: !st.completed } : st)
+                                };
+                            }
+                            return t;
+                        })
+                    };
+                }
+
+                case 'SET_FOLDER': return { ...state, activeFolderId: action.payload };
+                case 'ADD_FOLDER': return { ...state, folders: [...state.folders, action.payload] };
+                case 'SET_VIEW': return { ...state, view: action.payload };
+                
+                case 'APPLY_TEMPLATE': {
+                    const newTasks = action.payload.map(t => ({
+                        ...t, 
+                        id: generateId(), 
+                        folderId: state.activeFolderId, 
+                        subtasks: t.subtasks || [],
+                        createdAt: Date.now()
+                    }));
+                    return { ...state, tasks: [...newTasks, ...state.tasks] };
+                }
+
+                default: return state;
+            }
+        }
+
+        // --- COMPONENTS ---
+
+        const MiniWidget = ({ state, dispatch }) => {
+            const widgetRef = useRef(null);
+            const [isDragging, setIsDragging] = useState(false);
+            const pos = useRef({ x: window.innerWidth - 320, y: 50 });
+            const offset = useRef({ x: 0, y: 0 });
+
+            useEffect(() => {
+                if (widgetRef.current) {
+                    widgetRef.current.style.transform = `translate(${pos.current.x}px, ${pos.current.y}px)`;
+                }
+            }, []);
+
+            const handlePointerDown = (e) => {
+                setIsDragging(true);
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                offset.current = { x: clientX - pos.current.x, y: clientY - pos.current.y };
+            };
+
+            useEffect(() => {
+                const handlePointerMove = (e) => {
+                    if (!isDragging) return;
+                    e.preventDefault(); 
+                    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                    pos.current = { x: clientX - offset.current.x, y: clientY - offset.current.y };
+                    if (widgetRef.current) {
+                        widgetRef.current.style.transform = `translate(${pos.current.x}px, ${pos.current.y}px)`;
+                    }
+                };
+
+                const handlePointerUp = () => setIsDragging(false);
+
+                if (isDragging) {
+                    window.addEventListener('mousemove', handlePointerMove);
+                    window.addEventListener('mouseup', handlePointerUp);
+                    window.addEventListener('touchmove', handlePointerMove, { passive: false });
+                    window.addEventListener('touchend', handlePointerUp);
+                }
+
+                return () => {
+                    window.removeEventListener('mousemove', handlePointerMove);
+                    window.removeEventListener('mouseup', handlePointerUp);
+                    window.removeEventListener('touchmove', handlePointerMove);
+                    window.removeEventListener('touchend', handlePointerUp);
+                };
+            }, [isDragging]);
+
+            const topTasks = useMemo(() => state.tasks
+                .filter(t => !t.completed)
+                .sort((a,b) => PRIORITIES[b.priority].value - PRIORITIES[a.priority].value)
+                .slice(0, 3), [state.tasks]);
+
+            return (
+                <div ref={widgetRef} className="fixed top-0 left-0 w-80 bg-discord-darkest rounded-xl shadow-2xl border border-discord-light overflow-hidden z-50 flex flex-col hardware-accelerated">
+                    <div onMouseDown={handlePointerDown} onTouchStart={handlePointerDown} className="bg-discord-blurple h-10 flex items-center justify-between px-3 cursor-move select-none touch-none">
+                        <div className="flex items-center gap-2 text-white font-bold text-xs uppercase tracking-wider">
+                            <Icon name="gamepad-2" size={14} /> QUESTIFY MINI
+                        </div>
+                        <button onClick={() => dispatch({type: 'SET_VIEW', payload: 'full'})} onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()} className="text-white/80 hover:text-white p-2" aria-label="Maximize Window">
+                            <Icon name="maximize-2" size={14} />
+                        </button>
+                    </div>
+                    <div className="p-4 bg-discord-darker/95 backdrop-blur">
+                        <div className="flex justify-between items-end mb-1 text-xs font-mono text-gray-400">
+                            <span>LVL {state.user.level}</span>
+                            <span>{Math.floor(state.user.xp)} / {state.user.level * 1000} XP</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-discord-darkest rounded-full overflow-hidden mb-4">
+                            <div className="h-full bg-gradient-to-r from-discord-blurple to-purple-400 transition-all duration-300" style={{ width: `${(state.user.xp / (state.user.level * 1000)) * 100}%` }}></div>
+                        </div>
+                        <div className="space-y-2">
+                            {topTasks.length === 0 ? (
+                                <div className="text-center py-4 text-gray-500 text-xs italic">All clear, hero.</div>
+                            ) : (
+                                topTasks.map(t => (
+                                    <div key={t.id} className="flex items-center gap-3 group">
+                                        <button onClick={() => dispatch({type:'TOGGLE_TASK', payload: t.id})} className="w-5 h-5 rounded border border-gray-500 hover:border-discord-green hover:bg-discord-green/20 transition-all flex-shrink-0 flex items-center justify-center" aria-label={`Complete task ${t.title}`}>
+                                        </button>
+                                        <span className="text-sm text-gray-200 truncate">{t.title}</span>
+                                        <span className={`w-2 h-2 rounded-full ml-auto ${PRIORITIES[t.priority].bg}`}></span>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const Sidebar = React.memo(({ state, dispatch, onOpenSettings }) => {
+            const [isAdding, setIsAdding] = useState(false);
+            const [newFolder, setNewFolder] = useState('');
+
+            const handleAdd = (e) => {
+                if (e.key === 'Enter' && newFolder.trim()) {
+                    dispatch({ type: 'ADD_FOLDER', payload: { id: generateId(), name: newFolder, icon: 'folder', type: 'custom' } });
+                    setNewFolder('');
+                    setIsAdding(false);
+                }
+            };
+
+            const unreadCount = useMemo(() => state.tasks.filter(t => t.folderId === 'inbox' && !t.completed).length, [state.tasks]);
+
+            return (
+                <div className="w-64 bg-discord-darker flex flex-col border-r border-discord-darkest flex-shrink-0">
+                    <div className="h-12 flex items-center px-4 border-b border-discord-darkest font-bold text-white tracking-tight gap-2">
+                        <Icon name="sword" className="text-discord-blurple" /> QUESTIFY
+                    </div>
+                    
+                    <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+                        {state.folders.map(f => (
+                            <button key={f.id} onClick={() => dispatch({type: 'SET_FOLDER', payload: f.id})}
+                                className={`w-full flex items-center gap-3 px-2 py-2 rounded transition-all group focus:outline-none focus:ring-2 focus:ring-discord-blurple ${state.activeFolderId === f.id ? 'bg-discord-light text-white' : 'text-gray-400 hover:bg-discord-dark hover:text-gray-200'}`}>
+                                <Icon name={f.icon} size={18} />
+                                <span className="font-medium text-sm truncate">{f.name}</span>
+                                {f.id === 'inbox' && unreadCount > 0 && (
+                                    <span className="ml-auto text-[10px] bg-discord-red text-white px-1.5 rounded-full">
+                                        {unreadCount}
+                                    </span>
+                                )}
+                            </button>
+                        ))}
+                        
+                        <button className="w-full mt-4 px-2 flex items-center justify-between text-xs font-bold text-gray-500 uppercase cursor-pointer hover:text-gray-300 transition-colors focus:outline-none"
+                             onClick={() => setIsAdding(!isAdding)}>
+                            <span>Projects</span>
+                            <Icon name="plus" size={12} />
+                        </button>
+                        {isAdding && (
+                            <input autoFocus className="w-full bg-discord-darkest text-gray-200 text-sm p-1 mt-1 rounded border border-discord-blurple outline-none"
+                                placeholder="Folder Name..." value={newFolder} onChange={e => setNewFolder(e.target.value)} onKeyDown={handleAdd} />
+                        )}
+                    </div>
+
+                    <div className="p-3 bg-discord-darkest/50 border-t border-discord-darkest flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-full bg-discord-blurple flex items-center justify-center text-white font-bold text-sm shadow-lg relative shrink-0">
+                                {state.user.name.charAt(0)}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                                <div className="text-xs font-bold text-white mb-0.5 truncate">{state.user.name}</div>
+                                <div className="text-[10px] text-gray-400 font-mono">Lvl {state.user.level}</div>
+                            </div>
+                        </div>
+                        <button onClick={onOpenSettings} className="text-gray-400 hover:text-white p-1 rounded hover:bg-discord-light" aria-label="Settings">
+                            <Icon name="settings" size={16} />
+                        </button>
+                    </div>
+                </div>
+            );
+        });
+
+        const TaskItem = React.memo(({ task, dispatch }) => {
+            const [expanded, setExpanded] = useState(false);
+            const [subInput, setSubInput] = useState('');
+
+            const handleSubAdd = (e) => {
+                e.preventDefault();
+                if(!subInput.trim()) return;
+                dispatch({ type: 'ADD_SUBTASK', payload: { taskId: task.id, title: subInput } });
+                setSubInput('');
+            };
+
+            const priorityStyle = PRIORITIES[task.priority];
+            const subtaskCount = task.subtasks.length;
+            const subtaskCompleted = task.subtasks.filter(s => s.completed).length;
+
+            return (
+                <div className={`group mb-2 rounded border transition-all duration-200 ${task.completed ? 'bg-discord-darker border-transparent opacity-60' : 'bg-discord-light border-transparent hover:border-discord-blurple shadow-sm'}`}>
+                    <div className="p-3 flex items-start gap-3">
+                        <button onClick={() => dispatch({type: 'TOGGLE_TASK', payload: task.id})}
+                            aria-label={`Mark ${task.title} as ${task.completed ? 'incomplete' : 'complete'}`}
+                            className={`mt-0.5 w-5 h-5 rounded border-2 flex items-center justify-center transition-all shrink-0 focus:outline-none focus:ring-2 focus:ring-discord-blurple ${task.completed ? 'bg-discord-green border-discord-green' : 'border-gray-500 hover:border-discord-blurple'}`}>
+                            {task.completed && <Icon name="check" size={14} className="text-white" />}
+                        </button>
+                        
+                        <div className="flex-1 min-w-0">
+                            <div className={`text-sm ${task.completed ? 'text-gray-500 line-through' : 'text-gray-200'} font-medium break-words`}>
+                                {task.title}
+                            </div>
+                            <div className="flex items-center gap-3 mt-1.5 flex-wrap">
+                                <span className={`text-[10px] font-bold px-1.5 rounded border ${priorityStyle.color} ${priorityStyle.border} bg-opacity-10`}>
+                                    {priorityStyle.label.toUpperCase()}
+                                </span>
+                                <span className="text-[10px] text-discord-yellow flex items-center gap-1">
+                                    <Icon name="zap" size={10} /> +{task.xpReward} XP
+                                </span>
+                                {(subtaskCount > 0 || expanded) && (
+                                    <button onClick={() => setExpanded(!expanded)} className="text-[10px] text-gray-400 flex items-center gap-1 cursor-pointer hover:text-white select-none focus:outline-none">
+                                        <Icon name="list-tree" size={10} /> 
+                                        {subtaskCompleted}/{subtaskCount}
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                            <button onClick={() => setExpanded(!expanded)} className="text-gray-400 hover:text-white p-1 focus:outline-none" aria-label="Toggle Subtasks">
+                                <Icon name={expanded ? "chevron-up" : "chevron-down"} size={16} />
+                            </button>
+                            <button onClick={() => dispatch({type: 'DELETE_TASK', payload: task.id})} className="text-gray-400 hover:text-discord-red p-1 focus:outline-none opacity-0 group-hover:opacity-100 transition-opacity focus:opacity-100" aria-label="Delete Task">
+                                <Icon name="trash-2" size={16} />
+                            </button>
+                        </div>
+                    </div>
+
+                    {expanded && (
+                        <div className="px-3 pb-3 pt-0 pl-11">
+                            <div className="space-y-1 mt-1">
+                                {task.subtasks.map(st => (
+                                    <div key={st.id} className="flex items-center gap-2 text-xs group/sub">
+                                        <button onClick={() => dispatch({type: 'TOGGLE_SUBTASK', payload: {taskId: task.id, subtaskId: st.id}})}
+                                            className={`w-3 h-3 rounded border flex items-center justify-center shrink-0 ${st.completed ? 'bg-discord-blurple border-discord-blurple' : 'border-gray-500'}`}>
+                                            {st.completed && <Icon name="check" size={8} className="text-white" />}
+                                        </button>
+                                        <span className={`break-all ${st.completed ? 'text-gray-500 line-through' : 'text-gray-300'}`}>{st.title}</span>
+                                    </div>
+                                ))}
+                            </div>
+                            <form onSubmit={handleSubAdd} className="mt-2 flex items-center gap-2">
+                                <Icon name="corner-down-right" size={12} className="text-gray-600 shrink-0" />
+                                <input className="bg-transparent text-xs text-gray-300 outline-none w-full placeholder-gray-600" 
+                                    placeholder="Add subtask..." value={subInput} onChange={e => setSubInput(e.target.value)} />
+                            </form>
+                        </div>
+                    )}
+                </div>
+            );
+        });
+
+        // Settings Modal for Import/Export AND Offline Setup
+        const SettingsModal = ({ state, dispatch, onClose }) => {
+            const fileInputRef = useRef(null);
+            
+            const handleExport = () => {
+                const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(state));
+                const downloadAnchorNode = document.createElement('a');
+                downloadAnchorNode.setAttribute("href", dataStr);
+                downloadAnchorNode.setAttribute("download", "questify_data.json");
+                document.body.appendChild(downloadAnchorNode);
+                downloadAnchorNode.click();
+                downloadAnchorNode.remove();
+            };
+
+            const handleImportClick = () => fileInputRef.current.click();
+
+            const handleFileChange = (e) => {
+                const fileReader = new FileReader();
+                fileReader.readAsText(e.target.files[0], "UTF-8");
+                fileReader.onload = e => {
+                    try {
+                        const parsed = JSON.parse(e.target.result);
+                        if(parsed.user && parsed.tasks) {
+                            dispatch({ type: 'LOAD_DATA', payload: parsed });
+                            onClose();
+                            alert("Data imported successfully!");
+                        } else {
+                            alert("Invalid save file format.");
+                        }
+                    } catch(err) {
+                        alert("Error reading file.");
+                    }
+                };
+            };
+
+            // NEW: Offline Logic
+            const dependencies = [
+                { name: 'react.js', url: 'https://unpkg.com/react@18/umd/react.development.js' },
+                { name: 'react-dom.js', url: 'https://unpkg.com/react-dom@18/umd/react-dom.development.js' },
+                { name: 'babel.js', url: 'https://unpkg.com/@babel/standalone/babel.min.js' },
+                { name: 'lucide.js', url: 'https://unpkg.com/lucide@latest' },
+                { name: 'tailwindcss.js', url: 'https://cdn.tailwindcss.com' } 
+            ];
+
+            const downloadDependency = async (url, filename) => {
+                try {
+                    const response = await fetch(url);
+                    const text = await response.text();
+                    const blob = new Blob([text], { type: 'text/javascript' });
+                    const blobUrl = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = blobUrl;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(blobUrl);
+                } catch (e) {
+                    alert(`Could not auto-download ${filename}. Please download manually from: ${url}`);
+                    window.open(url, '_blank');
+                }
+            };
+
+            const handleDownloadOfflineHTML = () => {
+                let html = document.documentElement.outerHTML;
+                
+                // Replace CDN links with local links
+                html = html.replace('https://cdn.tailwindcss.com', './tailwindcss.js');
+                html = html.replace('https://unpkg.com/react@18/umd/react.development.js', './react.js');
+                html = html.replace('https://unpkg.com/react-dom@18/umd/react-dom.development.js', './react-dom.js');
+                html = html.replace('https://unpkg.com/@babel/standalone/babel.min.js', './babel.js');
+                html = html.replace('https://unpkg.com/lucide@latest', './lucide.js');
+                
+                // Create blob
+                const blob = new Blob([html], { type: 'text/html' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'questify_offline.html';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            };
+
+            return (
+                <div className="absolute inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm">
+                    <div className="bg-discord-dark p-6 rounded-lg shadow-2xl w-[500px] border border-discord-light max-h-[90vh] overflow-y-auto">
+                        <div className="flex justify-between items-center mb-4">
+                            <h2 className="text-lg font-bold text-white">Settings</h2>
+                            <button onClick={onClose} className="text-gray-400 hover:text-white"><Icon name="x" size={20}/></button>
+                        </div>
+                        
+                        <div className="space-y-6">
+                            {/* Data Persistence Section */}
+                            <div className="bg-discord-darker p-4 rounded text-sm text-gray-300">
+                                <p className="mb-2 font-bold text-discord-yellow flex items-center gap-2">
+                                    <Icon name="save" size={16}/> Data Persistence
+                                </p>
+                                <p className="mb-4 text-xs text-gray-400">Save your progress to a file to move between devices or backup your quests.</p>
+                                
+                                <div className="flex gap-2">
+                                    <button onClick={handleExport} className="flex-1 bg-discord-blurple hover:bg-indigo-600 text-white py-2 rounded font-bold flex items-center justify-center gap-2 text-xs">
+                                        <Icon name="download" size={14}/> Export JSON
+                                    </button>
+                                    <button onClick={handleImportClick} className="flex-1 bg-discord-light hover:bg-gray-600 text-white py-2 rounded font-bold flex items-center justify-center gap-2 text-xs">
+                                        <Icon name="upload" size={14}/> Import JSON
+                                    </button>
+                                    <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept=".json" />
+                                </div>
+                            </div>
+
+                            {/* Offline Kit Section */}
+                            <div className="bg-discord-darker p-4 rounded text-sm text-gray-300">
+                                <p className="mb-2 font-bold text-discord-green flex items-center gap-2">
+                                    <Icon name="wifi-off" size={16}/> Offline Mode Setup
+                                </p>
+                                <p className="mb-4 text-xs text-gray-400">
+                                    To run Questify without internet (e.g., on a plane), follow these steps:
+                                    <br/><br/>
+                                    1. Create a new folder on your computer named "Questify".
+                                    <br/>
+                                    2. Download all 5 dependency files below into that folder.
+                                    <br/>
+                                    3. Download the "Offline HTML" file into that same folder.
+                                    <br/>
+                                    4. Open <b>questify_offline.html</b> in your browser.
+                                </p>
+                                
+                                <div className="grid grid-cols-2 gap-2 mb-4">
+                                    {dependencies.map(dep => (
+                                        <button 
+                                            key={dep.name}
+                                            onClick={() => downloadDependency(dep.url, dep.name)}
+                                            className="bg-discord-light hover:bg-gray-600 text-gray-200 py-1.5 rounded text-xs flex items-center justify-center gap-2 border border-gray-600"
+                                        >
+                                            <Icon name="file-code" size={12}/> {dep.name}
+                                        </button>
+                                    ))}
+                                </div>
+                                
+                                <button 
+                                    onClick={handleDownloadOfflineHTML} 
+                                    className="w-full bg-discord-green hover:bg-green-700 text-white py-2 rounded font-bold flex items-center justify-center gap-2 text-xs"
+                                >
+                                    <Icon name="download" size={14}/> Download Offline HTML
+                                </button>
+                            </div>
+                            
+                            <div className="text-xs text-center text-gray-500">
+                                Questify v1.2 - Now with Offline Kit
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const MainView = ({ state, dispatch }) => {
+            const [title, setTitle] = useState('');
+            const [prio, setPrio] = useState('MEDIUM');
+
+            const activeFolder = state.folders.find(f => f.id === state.activeFolderId) || state.folders[0];
+            
+            const sortedTasks = useMemo(() => {
+                const tasks = state.tasks.filter(t => t.folderId === state.activeFolderId);
+                return tasks.sort((a,b) => {
+                    if (a.completed === b.completed) return PRIORITIES[b.priority].value - PRIORITIES[a.priority].value;
+                    return a.completed ? 1 : -1;
+                });
+            }, [state.tasks, state.activeFolderId]);
+
+            const addTask = (e) => {
+                e.preventDefault();
+                if(!title.trim()) return;
+                dispatch({
+                    type: 'ADD_TASK',
+                    payload: {
+                        id: generateId(),
+                        title,
+                        folderId: state.activeFolderId,
+                        completed: false,
+                        priority: prio,
+                        xpReward: 100,
+                        subtasks: [],
+                        createdAt: Date.now()
+                    }
+                });
+                setTitle('');
+            };
+
+            const runTemplate = () => {
+                const template = [
+                    { title: 'Morning Standup / Review', priority: 'MEDIUM', xpReward: 150 },
+                    { title: 'Deep Work Session (90m)', priority: 'HIGH', xpReward: 300, subtasks: [{title:'Silence Phone',completed:false}] },
+                    { title: 'Clear Inbox', priority: 'LOW', xpReward: 50 }
+                ];
+                dispatch({type: 'APPLY_TEMPLATE', payload: template});
+            };
+
+            const taskCount = sortedTasks.length;
+            const completedCount = sortedTasks.filter(t => t.completed).length;
+            const completion = taskCount ? Math.round((completedCount / taskCount) * 100) : 0;
+
+            return (
+                <div className="flex-1 bg-discord-dark flex flex-col relative h-full min-w-0">
+                    {/* Toolbar */}
+                    <div className="h-12 border-b border-discord-darkest flex items-center justify-between px-6 bg-discord-dark shadow-md z-10 shrink-0">
+                        <div className="flex items-center gap-2 text-white font-bold truncate">
+                            <Icon name={activeFolder.icon} className="text-gray-400" /> 
+                            <span>{activeFolder.name}</span>
+                        </div>
+                        <div className="flex gap-2 shrink-0">
+                            <button onClick={runTemplate} className="text-xs bg-discord-darker hover:bg-discord-light text-gray-300 px-3 py-1.5 rounded flex items-center gap-2 transition-colors">
+                                <Icon name="wand-2" size={14} /> <span className="hidden sm:inline">Daily Ritual</span>
+                            </button>
+                            <button onClick={() => dispatch({type: 'SET_VIEW', payload: 'mini'})} className="text-xs bg-discord-blurple hover:bg-indigo-600 text-white px-3 py-1.5 rounded flex items-center gap-2 font-bold shadow-lg transition-all">
+                                <Icon name="minimize-2" size={14} /> <span className="hidden sm:inline">Mini Mode</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Progress Header */}
+                    <div className="px-6 py-6 shrink-0">
+                        <div className="flex justify-between items-end mb-2">
+                            <h2 className="text-sm font-bold text-gray-400 uppercase tracking-widest">Quest Progress</h2>
+                            <span className={`text-sm font-mono font-bold ${completion === 100 ? 'text-discord-green' : 'text-discord-blurple'}`}>{completion}%</span>
+                        </div>
+                        <div className="h-2 w-full bg-discord-darker rounded-full overflow-hidden">
+                            <div className={`h-full transition-all duration-700 ease-out ${completion === 100 ? 'bg-discord-green shadow-[0_0_10px_#3BA55C]' : 'bg-discord-blurple'}`} 
+                                 style={{ width: `${completion}%` }}></div>
+                        </div>
+                    </div>
+
+                    {/* Task List */}
+                    <div className="flex-1 overflow-y-auto px-6 pb-20 custom-scroll">
+                        <form onSubmit={addTask} className="mb-6 bg-discord-light/30 p-1 rounded-lg border-2 border-dashed border-gray-600 hover:border-discord-blurple transition-colors flex items-center gap-2 focus-within:border-discord-blurple focus-within:bg-discord-light/50">
+                            <div className="pl-3 text-gray-400 shrink-0"><Icon name="plus" /></div>
+                            <input className="flex-1 bg-transparent py-3 px-1 text-white placeholder-gray-500 outline-none min-w-0" 
+                                placeholder="Add a new task..." value={title} onChange={e => setTitle(e.target.value)} />
+                            <select value={prio} onChange={e => setPrio(e.target.value)} aria-label="Task Priority"
+                                className="bg-discord-darker text-gray-200 text-xs py-2 px-3 rounded mr-1 outline-none border border-transparent focus:border-discord-blurple cursor-pointer shrink-0">
+                                {Object.entries(PRIORITIES).map(([k,v]) => <option key={k} value={k}>{v.label}</option>)}
+                            </select>
+                        </form>
+
+                        {sortedTasks.map(t => <TaskItem key={t.id} task={t} dispatch={dispatch} />)}
+                        
+                        {taskCount === 0 && (
+                            <div className="text-center mt-20 text-gray-600 flex flex-col items-center gap-2">
+                                <Icon name="ghost" size={48} className="opacity-20" />
+                                <p>No tasks in this realm.</p>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [state, dispatch] = useReducer(appReducer, INITIAL_STATE, (init) => {
+                const saved = localStorage.getItem('questify_v1');
+                return saved ? JSON.parse(saved) : init;
+            });
+
+            useEffect(() => {
+                localStorage.setItem('questify_v1', JSON.stringify(state));
+            }, [state]);
+
+            const [levelModal, setLevelModal] = useState(false);
+            const [showSettings, setShowSettings] = useState(false);
+            const prevLevel = useRef(state.user.level);
+
+            useEffect(() => {
+                if (state.user.level > prevLevel.current) {
+                    setLevelModal(true);
+                    setTimeout(() => setLevelModal(false), 3000);
+                }
+                prevLevel.current = state.user.level;
+            }, [state.user.level]);
+
+            return (
+                <div className="h-screen w-screen flex bg-discord-darkest overflow-hidden relative">
+                    {levelModal && (
+                        <div className="absolute inset-0 z-[100] flex items-center justify-center pointer-events-none backdrop-blur-sm bg-black/40">
+                            <div className="animate-level-up bg-discord-blurple p-8 rounded-3xl shadow-2xl border-4 border-white/20 text-center transform rotate-2">
+                                <div className="text-6xl mb-2 animate-bounce">👑</div>
+                                <h1 className="text-5xl font-black text-white italic drop-shadow-md">LEVEL UP!</h1>
+                                <p className="text-xl text-white/90 font-bold mt-2">Welcome to Level {state.user.level}</p>
+                            </div>
+                        </div>
+                    )}
+
+                    {showSettings && <SettingsModal state={state} dispatch={dispatch} onClose={() => setShowSettings(false)} />}
+
+                    {state.view === 'mini' ? (
+                        <>
+                            <div className="flex-1 flex flex-col items-center justify-center opacity-30 pointer-events-none filter blur-sm">
+                                <h1 className="text-4xl font-bold text-discord-blurple">QUESTIFY IS MINIMIZED</h1>
+                            </div>
+                            <MiniWidget state={state} dispatch={dispatch} />
+                        </>
+                    ) : (
+                        <>
+                            <Sidebar state={state} dispatch={dispatch} onOpenSettings={() => setShowSettings(true)} />
+                            <MainView state={state} dispatch={dispatch} />
+                        </>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
